@@ -87,8 +87,27 @@ UNAME_S  := $(shell uname -s)
 # inside conditional branches where a single `FFLAGS +=` can be clobbered by a
 # later `FFLAGS =`. Every gfortran call goes through $(FC), so this cannot be
 # missed. A cross-compile branch that reassigns FC drops it, which is correct.
+#
+# The pin is the fleet's macOS floor, 26.0 (2026-10-21): the Zig half of every
+# macos delivery is built with -Dtarget=aarch64-macos.26.0, and an object pinned
+# higher than the layer it is sealed with fails the seal ("object file was built
+# for newer 'macOS' version (27.0) than being linked (26.0)"). `?=` so a build
+# can still ask for another floor: make MACOS_MIN=27.0.
+MACOS_MIN ?= 26.0
 ifeq ($(UNAME_S),Darwin)
-    FC += -mmacosx-version-min=27.0
+    FC += -mmacosx-version-min=$(MACOS_MIN)
+endif
+
+# No libmvec (as forGeo 72663fc). On glibc Linux the gfortran driver pre-includes
+# glibc's math-vector-fortran.h, so the vectorizer may call libmvec's _ZGV*
+# sin/cos/exp: last-bit differences from scalar libm that depend on vector width
+# and loop tails, and some variants need glibc 2.35. -nostdinc drops that
+# pre-include (-fpre-include=<empty file> does not: the driver adds its own after
+# it); it also drops the intrinsic-module path, so that goes back. On FC, like
+# MACOS_MIN above, so no FFLAGS assignment can clobber it.
+ifeq ($(UNAME_S),Linux)
+  NO_LIBMVEC := -nostdinc -fintrinsic-modules-path $(shell $(FC) -print-file-name=finclude)
+  FC += $(NO_LIBMVEC)
 endif
 UNAME_M  := $(shell uname -m)
 
@@ -130,7 +149,11 @@ LIB          := $(PLAT_LIB_DIR)/libforapollo_fortran.a
 #   Layer 0 — Models (no intra-Apollo deps): dynamics, observe
 #   Layer 1 — Engine core: estimate, propagate
 #   Layer 2 — Engine aux: guidance, coords
-#   Layer 3 — Domain utilities: astro, environ, time
+#   Layer 3 — Domain utilities: astro, environ
+#
+# Time scales, calendars and leap seconds are forTime's (ftim_*, linked as
+# ../forTime/prebuilt/<target>/libfortime.a); forapollo_time.f90 was retired
+# 2026-09-13.
 #
 SRCS := \
     $(SRC_DIR)/forapollo_dynamics.f90   \
@@ -140,8 +163,7 @@ SRCS := \
     $(SRC_DIR)/forapollo_guidance.f90   \
     $(SRC_DIR)/forapollo_coords.f90     \
     $(SRC_DIR)/forapollo_astro.f90      \
-    $(SRC_DIR)/forapollo_environ.f90    \
-    $(SRC_DIR)/forapollo_time.f90
+    $(SRC_DIR)/forapollo_environ.f90
 
 # Derive object file names: src/fortran/forapollo_X.f90 → build/obj/forapollo_X.o
 OBJS := $(patsubst $(SRC_DIR)/%.f90,$(OBJ_DIR)/%.o,$(SRCS))
