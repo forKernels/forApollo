@@ -1,0 +1,12 @@
+# Optional Zig routing ABI. Keep the established flight archive independent.
+ZIG ?= zig
+MATH ?= ../forMath/prebuilt/macos/libformath_utils_pack.a
+DEST ?= prebuilt/macos
+.PHONY: test
+test:
+	mkdir -p .zig-cache $(DEST)
+	$(ZIG) fmt --check fortran.zig route.zig
+	$(ZIG) build-obj route.zig -target aarch64-macos.26.0 -Osafe -fPIC -fstrip -femit-bin=.zig-cache/route.o
+	ar rcs $(DEST)/libforapollo_route.a .zig-cache/route.o
+	$(CC) -I. -Wall -Werror -mmacosx-version-min=26.0 tests/route.c $(DEST)/libforapollo_route.a $(MATH) -Wl,-dead_strip -o .zig-cache/route-test
+	.zig-cache/route-test

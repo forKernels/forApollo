@@ -27,6 +27,7 @@ const std = @import("std");
 /// why `b` has to reach this probe. Branch is on `@hasDecl` -- a feature test,
 /// not a version number.
 fn fileExists(b: *std.Build, path: []const u8) !void {
+    declareDirRead(b, std.fs.path.dirname(path) orelse ".");
     if (comptime @hasDecl(std.fs, "cwd")) {
         return std.fs.cwd().access(path, .{});
     } else {
@@ -129,14 +130,13 @@ fn linkDeps(
 
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
-    const optimize = b.option(std.builtin.OptimizeMode, "optimize", "Optimization mode (delivery default: ReleaseSafe. Zortran: hot math is gfortran-compiled and unaffected by this, so Zig bounds/overflow checks stay ON and a bad host pointer panics at the C ABI instead of becoming UB. Never Debug for delivery.)") orelse .ReleaseSafe;
+    const optimize = b.option(std.builtin.OptimizeMode, "optimize", "Optimization mode (delivery default: ReleaseSafe. Zortran: hot math is gfortran-compiled and unaffected by this, so Zig bounds/overflow checks stay ON and a bad host pointer panics at the C ABI instead of becoming UB. Never Debug for delivery.)") orelse std.builtin.OptimizeMode.ReleaseSafe;
     const target_name = getTargetName(target.result);
 
     // Canonical delivery (CANON 2026-06-19): prebuilt/<branch>/lib<name>.a
     // <branch> = macos | thor | linX86 | winX86. Short names, NO lib/ segment.
-    b.install_path = b.pathFromRoot("prebuilt");
-    b.install_prefix = b.install_path;
-    b.lib_dir = b.pathFromRoot(b.fmt("prebuilt/{s}", .{target_name}));
+    // wrap_run writes it there itself; the install prefix stays Zig's default
+    // (0.17 cannot override it), so `zig build shared` lands in zig-out/.
 
     // -----------------------------------------------------------------------
     // Build options
@@ -193,7 +193,7 @@ pub fn build(b: *std.Build) void {
         []const u8,
         "fortime-archive",
         "forTime's prebuilt static archive (default ../forTime/prebuilt/<target>/libfortime.a)",
-    ) orelse b.pathFromRoot(b.fmt("../forTime/prebuilt/{s}/libfortime.a", .{target_name}));
+    ) orelse rootPath(b, b.fmt("../forTime/prebuilt/{s}/libfortime.a", .{target_name}));
     // A missing archive fails LOUDLY, but only on the steps that link it: the
     // static delivery (`zig build`) never links forTime and is not blocked.
     const fortime_missing: ?*std.Build.Step = if (fileExists(b, fortime_archive)) null else |_| &b.addFail(b.fmt(
@@ -223,6 +223,13 @@ pub fn build(b: *std.Build) void {
     // forCUDA, ...) remain external per the no-bundled-deps canon.
     // -----------------------------------------------------------------------
 
+    // Every Zig module compiled into the delivered archive. stack_check: ReleaseSafe
+    // on x86 non-Windows calls __zig_probe_stack (compiler_rt), which the sealed
+    // archive does not carry, so gcc/gfortran consumers fail to link (forGeo
+    // 78c8f5e). pic: so a linX86 consumer can fold the archive into a shared
+    // object; Windows code is position-independent already.
+    const archive_pic: ?bool = if (target.result.os.tag == .windows) null else true;
+
     // GPU dispatch layer (zig/src/*) is a separate module tree. Expose it under
     // the name "gpu_dispatch" so exports.zig can pull it in via @import without
     // crossing module-path boundaries. Lazily analyzed: only referenced under
@@ -231,12 +238,16 @@ pub fn build(b: *std.Build) void {
         .root_source_file = b.path("zig/src/gpu_dispatch.zig"),
         .target = target,
         .optimize = optimize,
+        .stack_check = false,
+        .pic = archive_pic,
     });
 
     const root_module = b.createModule(.{
         .root_source_file = b.path("src/zig/exports.zig"),
         .target = target,
         .optimize = optimize,
+        .stack_check = false,
+        .pic = archive_pic,
         .link_libc = true,
     });
     root_module.addOptions("build_opts", build_opts);
@@ -258,8 +269,8 @@ pub fn build(b: *std.Build) void {
 
     const wrap_run = b.addRunArtifact(wrap_exe);
     wrap_run.has_side_effects = true; // writes prebuilt/<target>/libforapollo.a
-    wrap_run.addArg(b.pathFromRoot(b.fmt("prebuilt/{s}/libforapollo.a", .{target_name})));
-    wrap_run.addArg(b.pathFromRoot(b.fmt(".zig-cache/wrap/{s}", .{target_name})));
+    wrap_run.addArg(rootPath(b, b.fmt("prebuilt/{s}/libforapollo.a", .{target_name})));
+    wrap_run.addArg(rootPath(b, b.fmt(".zig-cache/wrap/{s}", .{target_name})));
     wrap_run.addArg("*fapo_*");
     wrap_run.addFileArg(exports_obj.getEmittedBin());
 
@@ -277,7 +288,7 @@ pub fn build(b: *std.Build) void {
     // Fortran members yields an archive that links but is missing every kernel, and
     // that only surfaces in the consumer.
     for (fortran_kernel_basenames) |name| {
-        const obj = b.pathFromRoot(b.fmt("{s}/{s}.o", .{ fortran_obj_dir, name }));
+        const obj = rootPath(b, b.fmt("{s}/{s}.o", .{ fortran_obj_dir, name }));
         fileExists(b, obj) catch std.debug.panic(
             "[forApollo] Stage 1 object missing: {s}\n" ++
                 "Run Stage 1 first:\n" ++
@@ -372,4 +383,27 @@ pub fn build(b: *std.Build) void {
     const run_tests = b.addRunArtifact(unit_tests);
     const test_step = b.step("test", "Run Zig unit tests");
     test_step.dependOn(&run_tests.step);
+}
+
+/// Declare to 0.17's configure cache that build.zig read `dir`'s entry list, so
+/// an entry appearing or vanishing reconfigures (forSim 54055cd). 0.17 cannot
+/// track a path that does not exist (configure fails: FileSystemFailure), so the
+/// nearest existing ancestor stands in -- its entry list changes when the missing
+/// one appears. No existing ancestor: poison the cache (always reconfigure).
+fn declareDirRead(b: *std.Build, dir: []const u8) void {
+    if (comptime !@hasDecl(std.Build, "dependOnDirectoryContents")) return;
+    var p = dir;
+    while (true) {
+        if (std.Io.Dir.cwd().access(b.graph.io, p, .{})) |_| {
+            b.dependOnDirectoryContents(.{ .cwd_relative = p });
+            return;
+        } else |_| {}
+        p = std.fs.path.dirname(p) orelse return b.graph.poisonCache();
+    }
+}
+
+/// `sub` under the build root. 0.17 dropped Build.pathFromRoot (forGeo).
+fn rootPath(b: *std.Build, sub: []const u8) []const u8 {
+    if (comptime @hasDecl(std.Build, "pathFromRoot")) return b.pathFromRoot(sub);
+    return b.root.joinString(b.allocator, sub) catch @panic("OOM");
 }
