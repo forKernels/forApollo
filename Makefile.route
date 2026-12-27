@@ -1,0 +1,13 @@
+# Optional Zig routing ABI. Keep the established flight archive independent.
+ZIG ?= zig
+MATH ?= ../forMath/prebuilt/thor/libformath_route.a
+DEST ?= prebuilt/thor
+.PHONY: test
+test:
+	test "$$(uname -sm)" = "Linux aarch64"
+	mkdir -p .zig-cache $(DEST)
+	$(ZIG) fmt --check fortran.zig route.zig
+	$(ZIG) build-obj route.zig -target native -fno-stack-check -Osafe -fPIC -fstrip -femit-bin=.zig-cache/route.o
+	ar rcs $(DEST)/libforapollo_route.a .zig-cache/route.o
+	$(CC) -I. -Wall -Werror tests/route.c $(DEST)/libforapollo_route.a $(MATH) -o .zig-cache/route-test
+	.zig-cache/route-test
