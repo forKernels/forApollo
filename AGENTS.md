@@ -1,0 +1,11 @@
+<!-- forKernels:reuse:v1:begin -->
+## forKernels architecture reuse
+
+- Before adding implementation code, identify the capability, existing owner, public APIs, relevant tests, sibling backends and current upstream revisions. Check the implementation as well as its name. State which existing path will be reused or extended.
+- Shared source belongs on main. Target branches macos, thor, winX86 and linX86 receive shared changes and carry target implementations and delivery artifacts. Check for shared fixes stranded on a target. Reconcile them upstream before deriving other deliveries. Build on the target and verify source, artifact and consumer identities in dependency order.
+- Extend a missing shared capability in its owning library. Keep device-specific execution and synchronization in its backend. Reuse the existing CPU scheduler, plan store, optimizer, measurement and history interfaces where applicable. Avoid duplicate pools, solvers, registries and persistence layers. Keep forMath and forGeo mathematical cores intact. Preserve public APIs and numerical contracts.
+- Consumers use verified prebuilt providers through supported interfaces. Check the actual linked objects, imports and runtime route on a representative workload. Distinguish offline tools, startup, request execution and tests. An archive on the link line alone proves no execution. Do not force unused dependencies into binaries.
+- Document justified exceptions with the affected target, owner, missing behavior, evidence, bounded alternative, regression test and condition for removal. Fix stale delivery and broken consumer links at their source. Keep failures visible.
+- Preserve user edits and pinned trials. Test changed paths, intentional fallbacks and missing-provider cases. For performance changes compare the unchanged control, individual switches and feasible combinations on matched inputs. Separate diagnostics and clean timings. Keep defaults unchanged until correctness and performance gates pass.
+- Update the existing reuse audit and regression checks for changed capabilities. Record source and artifact hashes, workload, expected and observed routes, test results and exceptions. Verify delivered revisions and report pending targets honestly.
+<!-- forKernels:reuse:v1:end -->
